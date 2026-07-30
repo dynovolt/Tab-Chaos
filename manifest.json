@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "Tab Chaos",
+  "version": "1.0.0",
+  "description": "Tame your tab clutter. Sort, group, and visualize tab groups instantly.",
+  "permissions": [
+    "tabs",
+    "tabGroups",
+    "storage",
+    "activeTab",
+    "alarms"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

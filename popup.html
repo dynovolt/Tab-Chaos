@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tab Chaos</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="container">
+    <!-- Header -->
+    <header class="header">
+      <div class="logo-area">
+        <svg class="logo-icon" viewBox="0 0 24 24" width="24" height="24">
+          <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 17h-2v-2h2v2zm2.07-7.75l-.9.92C13.45 12.9 13 13.5 13 15h-2v-.5c0-1.1.45-2.1 1.17-2.83l1.24-1.26c.37-.36.59-.86.59-1.41 0-1.1-.9-2-2-2s-2 .9-2 2H7c0-2.76 2.24-5 5-5s5 2.24 5 5c0 1.04-.42 1.99-1.07 2.75z" fill="currentColor"/>
+        </svg>
+        <div class="logo-text">
+          <h1>Tab Chaos</h1>
+          <span class="subtitle">Tame your browser workspace</span>
+        </div>
+      </div>
+      <div class="header-right" style="display: flex; align-items: center; gap: 8px;">
+        <div class="points-badge" id="pointsBadge" title="Productivity Score">100 pts</div>
+        <div class="chaos-badge" id="chaosBadge">Calm</div>
+      </div>
+    </header>
+
+    <!-- Chaos Meter -->
+    <section class="chaos-meter-section">
+      <div class="chaos-header">
+        <span class="chaos-label">Chaos Level</span>
+        <span class="chaos-value" id="chaosValue">0%</span>
+      </div>
+      <div class="meter-track">
+        <div class="meter-bar" id="chaosBar"></div>
+      </div>
+      <div class="stats-row">
+        <span id="tabCount">0 Tabs</span>
+        <span id="groupCount">0 Groups</span>
+      </div>
+    </section>
+
+    <!-- Search & Filters -->
+    <section class="search-section">
+      <div class="search-wrapper">
+        <svg class="search-icon" viewBox="0 0 24 24" width="16" height="16">
+          <path d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z" fill="currentColor"/>
+        </svg>
+        <input type="text" id="searchInput" placeholder="Search tabs by title or URL...">
+      </div>
+    </section>
+
+    <!-- Actions Control Panel -->
+    <section class="actions-section">
+      <button class="btn btn-primary" id="btnAutoGroup" title="Auto-group tabs by domain">
+        <svg viewBox="0 0 24 24" width="16" height="16"><path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H8V4h12v12z" fill="currentColor"/></svg>
+        Auto-Group
+      </button>
+      <button class="btn btn-secondary" id="btnSortDomain" title="Sort tabs alphabetically by domain">
+        Sort Domain
+      </button>
+      <button class="btn btn-secondary" id="btnSortTitle" title="Sort tabs alphabetically by title">
+        Sort Title
+      </button>
+      <button class="btn btn-danger" id="btnUngroup" title="Ungroup all tab groups in this window">
+        Ungroup All
+      </button>
+    </section>
+
+    <!-- Tab Lists -->
+    <main class="tab-list-container">
+      <div class="section-title">Active Groups & Tabs</div>
+      <div id="tabsList" class="tabs-list">
+        <!-- Dynamically Populated -->
+      </div>
+    </main>
+
+    <!-- Footer / Active Tab Stats -->
+    <footer class="footer">
+      <div class="active-tab-stats" id="activeTabStats">
+        <div class="footer-hint">Click a tab to analyze content stats (reading time & word count).</div>
+      </div>
+    </footer>
+  </div>
+</body>
+</html>
