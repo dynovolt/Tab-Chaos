@@ -15,11 +15,18 @@ document.addEventListener("DOMContentLoaded", () => {
   const tabsListContainer = document.getElementById("tabsList");
   const activeTabStats = document.getElementById("activeTabStats");
 
+  // Breakdown metrics
+  const statProductivity = document.getElementById("statProductivity");
+  const statGremlins = document.getElementById("statGremlins");
+  const statSheltered = document.getElementById("statSheltered");
+
   // Action Buttons
   const btnAutoGroup = document.getElementById("btnAutoGroup");
   const btnSortDomain = document.getElementById("btnSortDomain");
   const btnSortTitle = document.getElementById("btnSortTitle");
   const btnUngroup = document.getElementById("btnUngroup");
+  const btnMergeDuplicates = document.getElementById("btnMergeDuplicates");
+  const btnSnoozeHeavy = document.getElementById("btnSnoozeHeavy");
 
   // Global popup state
   let allTabs = [];
@@ -60,6 +67,14 @@ document.addEventListener("DOMContentLoaded", () => {
     sendActionToBackground("ungroupAll");
   });
 
+  btnMergeDuplicates.addEventListener("click", () => {
+    sendActionToBackground("mergeDuplicates");
+  });
+
+  btnSnoozeHeavy.addEventListener("click", () => {
+    sendActionToBackground("snoozeHeavy");
+  });
+
   /**
    * Helper to send actions to the background service worker and reload UI
    * @param {string} action 
@@ -82,7 +97,7 @@ document.addEventListener("DOMContentLoaded", () => {
    * @param {boolean} isLoading 
    */
   function setLoadingState(isLoading) {
-    const buttons = [btnAutoGroup, btnSortDomain, btnSortTitle, btnUngroup];
+    const buttons = [btnAutoGroup, btnSortDomain, btnSortTitle, btnUngroup, btnMergeDuplicates, btnSnoozeHeavy];
     buttons.forEach(btn => {
       btn.disabled = isLoading;
       btn.style.opacity = isLoading ? "0.6" : "1";
@@ -104,7 +119,7 @@ document.addEventListener("DOMContentLoaded", () => {
           
           allTabs = await chrome.tabs.query({ currentWindow: true });
           allGroups = await chrome.tabGroups.query({ windowId: chrome.windows.WINDOW_ID_CURRENT });
-          updateChaosMeter();
+          updateChaosMeter(false, 0, 0);
           renderTabs();
           return;
         }
@@ -116,7 +131,25 @@ document.addEventListener("DOMContentLoaded", () => {
         allTabs = await chrome.tabs.query({ currentWindow: true });
         allGroups = await chrome.tabGroups.query({ windowId: chrome.windows.WINDOW_ID_CURRENT });
         
-        updateChaosMeter(gameState.isTabCrush);
+        // Count sheltered (grouped) tabs
+        let shelteredCount = 0;
+        for (const id in tabMetadata) {
+          const tab = tabMetadata[id];
+          if (tab.groupId !== undefined && tab.groupId !== -1 && tab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE) {
+            shelteredCount++;
+          }
+        }
+
+        // Update breakdown numbers
+        const metrics = response.metrics || {};
+        if (statProductivity) statProductivity.textContent = metrics.productivityTabs || 0;
+        if (statGremlins) statGremlins.textContent = metrics.gremlinTabsCount || 0;
+        if (statSheltered) statSheltered.textContent = shelteredCount;
+
+        const overheatingCount = metrics.overheatingTabsCount || 0;
+        const gremlinCount = metrics.gremlinTabsCount || 0;
+        
+        updateChaosMeter(gameState.isTabCrush, overheatingCount, gremlinCount);
         renderTabs();
       } catch (err) {
         console.error("Error loading tabs/groups:", err);
@@ -132,18 +165,20 @@ document.addEventListener("DOMContentLoaded", () => {
   function updatePointsBadge(points, isTabCrush = false) {
     const badge = document.getElementById("pointsBadge");
     if (badge) {
-      badge.textContent = `${points} pts`;
+      badge.innerHTML = `💎 ${points}`;
       if (isTabCrush) {
         badge.classList.add("animate-pulse");
-        badge.style.background = "linear-gradient(135deg, #ef4444, #b91c1c)";
-        badge.style.boxShadow = "0 0 15px rgba(239, 68, 68, 0.6)";
-        badge.style.color = "#ffffff";
-        badge.title = "Tab Squeeze active! -5 pts/min penalty";
+        badge.style.border = "2px solid var(--accent-magenta)";
+        badge.style.color = "var(--accent-magenta)";
+        badge.style.background = "rgba(255, 0, 127, 0.05)";
+        badge.style.boxShadow = "0 0 15px rgba(255, 0, 127, 0.4)";
+        badge.title = "TAB SQUEEZE ACTIVE! -5 PTS/MIN";
       } else {
+        badge.style.border = "";
+        badge.style.color = "";
         badge.style.background = "";
         badge.style.boxShadow = "";
-        badge.style.color = "";
-        badge.title = "Productivity Score";
+        badge.title = "RAM Crystals";
       }
     }
   }
@@ -151,16 +186,18 @@ document.addEventListener("DOMContentLoaded", () => {
   /**
    * Calculates chaos metrics and updates the UI header and bar
    * @param {boolean} isTabCrush
+   * @param {number} overheatingCount
+   * @param {number} gremlinCount
    */
-  function updateChaosMeter(isTabCrush = false) {
+  function updateChaosMeter(isTabCrush = false, overheatingCount = 0, gremlinCount = 0) {
     const tabCount = allTabs.length;
     const groupCount = allGroups.length;
 
-    tabCountEl.textContent = `${tabCount} Tab${tabCount !== 1 ? 's' : ''}`;
-    groupCountEl.textContent = `${groupCount} Group${groupCount !== 1 ? 's' : ''}`;
+    tabCountEl.textContent = `${tabCount} TABS`;
+    groupCountEl.textContent = `${groupCount} GROUPS`;
 
-    const threshold = 15;
-    const chaosPct = Math.min(100, Math.round((tabCount / threshold) * 100));
+    // Chaos level is percentage of overheating + gremlin tabs to total tabs
+    const chaosPct = tabCount > 0 ? Math.min(100, Math.round((overheatingCount + gremlinCount) / tabCount * 100)) : 0;
     
     chaosValue.textContent = `${chaosPct}%`;
     chaosBar.style.width = `${chaosPct}%`;
@@ -170,23 +207,19 @@ document.addEventListener("DOMContentLoaded", () => {
     if (isTabCrush) {
       chaosBadge.classList.add("chaos");
       chaosBadge.textContent = "CRUSH!";
-      chaosBar.style.backgroundColor = "var(--color-chaos)";
-      chaosBar.style.boxShadow = "0 0 15px #ef4444";
+      chaosBar.style.backgroundColor = "var(--accent-magenta)";
     } else if (chaosPct <= 35) {
       chaosBadge.classList.add("calm");
-      chaosBadge.textContent = "Calm";
-      chaosBar.style.backgroundColor = "var(--color-calm)";
-      chaosBar.style.boxShadow = "0 0 8px rgba(16, 185, 129, 0.5)";
+      chaosBadge.textContent = "CALM";
+      chaosBar.style.backgroundColor = "var(--accent-green)";
     } else if (chaosPct <= 75) {
       chaosBadge.classList.add("moderate");
-      chaosBadge.textContent = "Messy";
-      chaosBar.style.backgroundColor = "var(--color-moderate)";
-      chaosBar.style.boxShadow = "0 0 8px rgba(245, 158, 11, 0.5)";
+      chaosBadge.textContent = "MESSY";
+      chaosBar.style.backgroundColor = "var(--accent-yellow)";
     } else {
       chaosBadge.classList.add("chaos");
       chaosBadge.textContent = "CHAOS";
-      chaosBar.style.backgroundColor = "var(--color-chaos)";
-      chaosBar.style.boxShadow = "0 0 12px rgba(239, 68, 68, 0.8)";
+      chaosBar.style.backgroundColor = "var(--accent-magenta)";
     }
   }
 

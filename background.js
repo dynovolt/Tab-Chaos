@@ -62,6 +62,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true; // Keep message channel open
   }
 
+  if (message.action === "mergeDuplicates") {
+    handleMergeDuplicates(sendResponse);
+    return true;
+  }
+
+  if (message.action === "snoozeHeavy") {
+    handleSnoozeHeavy(sendResponse);
+    return true;
+  }
+
   // Fallback
   sendResponse({ status: "ignored" });
 });
@@ -748,5 +758,95 @@ function getDomain(urlStr) {
     return url.hostname.replace("www.", "");
   } catch (e) {
     return "";
+  }
+}
+
+/**
+ * Closes tabs with duplicate URLs in the current window.
+ * Keeps the active or earliest tab.
+ * @param {function} sendResponse 
+ */
+async function handleMergeDuplicates(sendResponse) {
+  try {
+    const tabs = await chrome.tabs.query({ currentWindow: true });
+    const urlMap = {};
+    
+    tabs.forEach(tab => {
+      if (!tab.url) return;
+      const normUrl = tab.url.split('#')[0];
+      if (!urlMap[normUrl]) {
+        urlMap[normUrl] = [];
+      }
+      urlMap[normUrl].push(tab);
+    });
+
+    const tabIdsToRemove = [];
+    let mergedCount = 0;
+
+    for (const [url, tabList] of Object.entries(urlMap)) {
+      if (tabList.length > 1) {
+        tabList.sort((a, b) => {
+          if (a.active) return -1;
+          if (b.active) return 1;
+          return a.id - b.id;
+        });
+
+        for (let i = 1; i < tabList.length; i++) {
+          tabIdsToRemove.push(tabList[i].id);
+          mergedCount++;
+        }
+      }
+    }
+
+    if (tabIdsToRemove.length > 0) {
+      await chrome.tabs.remove(tabIdsToRemove);
+      const data = await chrome.storage.local.get("tabMetadata");
+      const metadata = data.tabMetadata || {};
+      tabIdsToRemove.forEach(id => {
+        delete metadata[id];
+      });
+      await chrome.storage.local.set({ tabMetadata: metadata });
+    }
+
+    sendResponse({ success: true, message: `Merged ${mergedCount} duplicate tabs.`, mergedCount });
+  } catch (err) {
+    console.error("Error in handleMergeDuplicates:", err);
+    sendResponse({ success: false, error: err.message });
+  }
+}
+
+/**
+ * Snoozes (discards) social media or overheating/gremlin tabs to free up RAM.
+ * Excludes active tab.
+ * @param {function} sendResponse 
+ */
+async function handleSnoozeHeavy(sendResponse) {
+  try {
+    const data = await chrome.storage.local.get("tabMetadata");
+    const metadata = data.tabMetadata || {};
+    
+    const activeTabs = await chrome.tabs.query({ active: true, currentWindow: true });
+    const activeTabId = activeTabs.length > 0 ? activeTabs[0].id : null;
+    
+    let snoozedCount = 0;
+    
+    for (const id in metadata) {
+      const tab = metadata[id];
+      const tabId = parseInt(id);
+      
+      if (tabId !== activeTabId && (tab.isOverheating || tab.isGremlin || tab.category === "Social/Resource")) {
+        try {
+          await chrome.tabs.discard(tabId);
+          snoozedCount++;
+        } catch (e) {
+          console.warn(`Could not discard tab ${tabId}:`, e);
+        }
+      }
+    }
+    
+    sendResponse({ success: true, message: `Snoozed ${snoozedCount} heavy tabs to free up RAM.`, snoozedCount });
+  } catch (err) {
+    console.error("Error in handleSnoozeHeavy:", err);
+    sendResponse({ success: false, error: err.message });
   }
 }
