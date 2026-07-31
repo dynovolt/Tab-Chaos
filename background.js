@@ -1,6 +1,7 @@
 /**
  * Tab Chaos - Background Service Worker (Manifest V3)
  * Tracks tab lifecycle events, categorizes tab URLs, calculates active duration,
+ * detects Overheaters/Gremlins/Tab Squeeze, applies Group Shelter modifiers,
  * and hosts the game points loop engine using chrome.alarms.
  */
 
@@ -13,9 +14,12 @@ chrome.runtime.onInstalled.addListener(() => {
     autoGroupEnabled: true,
     lastChaosSort: null,
     chaosThreshold: 10,
+    overheatThresholdMs: 10 * 60 * 1000, // 10 minutes
+    gremlinThresholdMs: 15 * 60 * 1000, // 15 minutes
     gameState: {
       points: 100,
-      lastEvaluatedAt: Date.now()
+      lastEvaluatedAt: Date.now(),
+      isTabCrush: false
     },
     tabMetadata: {}
   });
@@ -53,6 +57,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message.action === "getGameStatus") {
+    handleGetGameStatus(sendResponse);
+    return true; // Keep message channel open
+  }
+
   // Fallback
   sendResponse({ status: "ignored" });
 });
@@ -70,8 +79,12 @@ chrome.tabs.onCreated.addListener(async (tab) => {
     // Check if the current window is active/focused to establish initial activation state
     let isCurrentlyActive = false;
     if (tab.active) {
-      const window = await chrome.windows.get(tab.windowId);
-      isCurrentlyActive = window.focused;
+      try {
+        const window = await chrome.windows.get(tab.windowId);
+        isCurrentlyActive = window.focused;
+      } catch (e) {
+        // Fallback
+      }
     }
     
     const now = Date.now();
@@ -81,8 +94,12 @@ chrome.tabs.onCreated.addListener(async (tab) => {
       title: tab.title || "New Tab",
       category: classifyUrl(tab.url),
       createdAt: now,
+      lastTouchedAt: now,
       activeDuration: 0,
-      lastActivatedAt: isCurrentlyActive ? now : null
+      lastActivatedAt: isCurrentlyActive ? now : null,
+      isOverheating: false,
+      isGremlin: false,
+      groupId: tab.groupId || -1
     };
     
     await chrome.storage.local.set({ tabMetadata: metadata });
@@ -96,6 +113,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   try {
     const data = await chrome.storage.local.get("tabMetadata");
     const metadata = data.tabMetadata || {};
+    const now = Date.now();
     
     // Initialize if missing (e.g. extension was loaded after tab existed)
     if (!metadata[tabId]) {
@@ -104,9 +122,13 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
         url: tab.url || "",
         title: tab.title || "New Tab",
         category: classifyUrl(tab.url),
-        createdAt: Date.now(),
+        createdAt: now,
+        lastTouchedAt: now,
         activeDuration: 0,
-        lastActivatedAt: null
+        lastActivatedAt: null,
+        isOverheating: false,
+        isGremlin: false,
+        groupId: tab.groupId || -1
       };
     }
 
@@ -114,11 +136,18 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
     if (changeInfo.url !== undefined) {
       metadata[tabId].url = changeInfo.url;
       metadata[tabId].category = classifyUrl(changeInfo.url);
+      metadata[tabId].lastTouchedAt = now;
     }
     
     // Apply Title change
     if (changeInfo.title !== undefined) {
       metadata[tabId].title = changeInfo.title;
+      metadata[tabId].lastTouchedAt = now;
+    }
+
+    // Sync group association
+    if (tab.groupId !== undefined) {
+      metadata[tabId].groupId = tab.groupId;
     }
     
     await chrome.storage.local.set({ tabMetadata: metadata });
@@ -174,6 +203,8 @@ chrome.tabs.onActivated.addListener(async (activeInfo) => {
     
     if (metadata[activeInfo.tabId]) {
       metadata[activeInfo.tabId].lastActivatedAt = window.focused ? now : null;
+      metadata[activeInfo.tabId].lastTouchedAt = now;
+      metadata[activeInfo.tabId].groupId = tab.groupId || -1;
     } else {
       metadata[activeInfo.tabId] = {
         id: activeInfo.tabId,
@@ -181,8 +212,12 @@ chrome.tabs.onActivated.addListener(async (activeInfo) => {
         title: tab.title || "Active Tab",
         category: classifyUrl(tab.url),
         createdAt: now,
+        lastTouchedAt: now,
         activeDuration: 0,
-        lastActivatedAt: window.focused ? now : null
+        lastActivatedAt: window.focused ? now : null,
+        isOverheating: false,
+        isGremlin: false,
+        groupId: tab.groupId || -1
       };
     }
     
@@ -225,6 +260,8 @@ chrome.windows.onFocusChanged.addListener(async (windowId) => {
         
         if (metadata[activeTab.id]) {
           metadata[activeTab.id].lastActivatedAt = now;
+          metadata[activeTab.id].lastTouchedAt = now;
+          metadata[activeTab.id].groupId = activeTab.groupId || -1;
         } else {
           metadata[activeTab.id] = {
             id: activeTab.id,
@@ -232,8 +269,12 @@ chrome.windows.onFocusChanged.addListener(async (windowId) => {
             title: activeTab.title || "Focused Tab",
             category: classifyUrl(activeTab.url),
             createdAt: now,
+            lastTouchedAt: now,
             activeDuration: 0,
-            lastActivatedAt: now
+            lastActivatedAt: now,
+            isOverheating: false,
+            isGremlin: false,
+            groupId: activeTab.groupId || -1
           };
         }
       }
@@ -246,70 +287,141 @@ chrome.windows.onFocusChanged.addListener(async (windowId) => {
 });
 
 /* ==========================================================================
-   Points Engine Game Loop
+   Points Engine Game Loop & Mechanics
    ========================================================================== */
 
 /**
- * Periodically called (every minute) to adjust game points based on open tab configurations.
+ * Periodically called (every minute) to adjust game points based on open tab configurations,
+ * evaluating Overheaters, Gremlins, Tab Squeeze, and Group Shelters.
  */
 async function evaluatePointsLoop() {
   try {
     const now = Date.now();
-    const data = await chrome.storage.local.get(["tabMetadata", "gameState"]);
+    const data = await chrome.storage.local.get([
+      "tabMetadata", "gameState", "overheatThresholdMs", "gremlinThresholdMs"
+    ]);
+    
     const metadata = data.tabMetadata || {};
-    const gameState = data.gameState || { points: 100, lastEvaluatedAt: now };
+    const gameState = data.gameState || { points: 100, lastEvaluatedAt: now, isTabCrush: false };
+    const overheatThreshold = data.overheatThresholdMs || 10 * 60 * 1000;
+    const gremlinThreshold = data.gremlinThresholdMs || 15 * 60 * 1000;
     
     let numProductivity = 0;
     let numSocial = 0;
     let numOther = 0;
+    let numOverheaters = 0;
+    let numGremlins = 0;
     let activeTabCategory = "Other";
+    let activeTabId = null;
 
-    // 1. Sync focus duration accumulator for active tab and count categories
+    // 1. Sync active duration and count metrics
     for (const id in metadata) {
       const tab = metadata[id];
       
-      if (tab.category === "Productivity") numProductivity++;
-      else if (tab.category === "Social/Resource") numSocial++;
-      else numOther++;
-      
-      // Update running activation accumulator to ensure duration calculations are accurate
+      // Update running activation duration if tab is active
       if (tab.lastActivatedAt !== null) {
+        activeTabId = tab.id;
         activeTabCategory = tab.category;
         const elapsed = now - tab.lastActivatedAt;
         tab.activeDuration += elapsed;
         tab.lastActivatedAt = now; // advance activation pointer
+        tab.lastTouchedAt = now;   // tab is currently being touched
+      }
+
+      // Check Overheaters: social/video domain open for > overheatThreshold
+      const tabAge = now - tab.createdAt;
+      if (tab.category === "Social/Resource" && tabAge >= overheatThreshold) {
+        tab.isOverheating = true;
+        numOverheaters++;
+      } else {
+        tab.isOverheating = false;
+      }
+
+      // Check Gremlins: untouched tab open for > gremlinThreshold
+      const untouchedDuration = now - (tab.lastTouchedAt || tab.createdAt);
+      // Pinned tabs or the currently active tab are untouched exempt
+      const isUntouchedExempt = tab.id === activeTabId;
+      if (!isUntouchedExempt && untouchedDuration >= gremlinThreshold) {
+        tab.isGremlin = true;
+        numGremlins++;
+      } else {
+        tab.isGremlin = false;
+      }
+
+      // Group counting
+      if (tab.category === "Productivity") numProductivity++;
+      else if (tab.category === "Social/Resource") numSocial++;
+      else numOther++;
+    }
+
+    // 2. Score Calculations (incorporating Group Shelters)
+    let pointsAdjustment = 0;
+
+    for (const id in metadata) {
+      const tab = metadata[id];
+      const isGrouped = tab.groupId !== undefined && tab.groupId !== -1 && tab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE;
+      
+      // A. Passive tab existence scoring
+      if (tab.category === "Productivity") {
+        // Group Shelter Multiplier: productivity tabs in a group gain +2 points instead of +1
+        pointsAdjustment += isGrouped ? 2 : 1;
+      } else if (tab.category === "Social/Resource") {
+        // Group Shelter Multiplier: social tab penalty is halved if grouped (-1 instead of -2)
+        pointsAdjustment += isGrouped ? -1 : -2;
+      }
+
+      // B. Special debuffs: Overheaters & Gremlins penalties
+      if (tab.isOverheating) {
+        // Overheating penalty: -3 points (-2 if grouped in a shelter)
+        pointsAdjustment += isGrouped ? -2 : -3;
+      }
+      if (tab.isGremlin) {
+        // Forgotten Gremlin penalty: -2 points (-1 if grouped in a shelter)
+        pointsAdjustment += isGrouped ? -1 : -2;
       }
     }
 
-    // 2. Score calculations
-    // Passive: Productivity +1/tab, Social/Resource -2/tab
-    const passiveAdjustment = (numProductivity * 1) - (numSocial * 2);
-    
-    // Active: Focus on Productivity +2, Focus on Social -4
+    // C. Active tab focus bonus/penalty (with Group Shelter modifier)
     let activeAdjustment = 0;
-    if (activeTabCategory === "Productivity") {
-      activeAdjustment = 2;
-    } else if (activeTabCategory === "Social/Resource") {
-      activeAdjustment = -4;
+    if (activeTabId !== null) {
+      const activeTab = metadata[activeTabId];
+      const isActiveGrouped = activeTab && activeTab.groupId !== undefined && activeTab.groupId !== -1 && activeTab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE;
+      
+      if (activeTabCategory === "Productivity") {
+        activeAdjustment = isActiveGrouped ? 3 : 2; // +3 if grouped, +2 if loose
+      } else if (activeTabCategory === "Social/Resource") {
+        activeAdjustment = isActiveGrouped ? -2 : -4; // -2 if grouped, -4 if loose
+      }
+    }
+    pointsAdjustment += activeAdjustment;
+
+    // D. Tab Squeeze Check (Crush Event State)
+    const openTabsCount = Object.keys(metadata).length;
+    const isTabCrush = openTabsCount > 15;
+    gameState.isTabCrush = isTabCrush;
+    
+    if (isTabCrush) {
+      // Tab Crush flat penalty
+      pointsAdjustment -= 5;
     }
 
-    const netAdjustment = passiveAdjustment + activeAdjustment;
+    // 3. Finalize score limits
     const previousPoints = gameState.points;
-    const finalPoints = Math.max(0, previousPoints + netAdjustment); // floor points to 0
+    const finalPoints = Math.max(0, previousPoints + pointsAdjustment);
 
     gameState.points = finalPoints;
     gameState.lastEvaluatedAt = now;
 
-    // 3. Persist State updates
+    // 4. Save and persist updates
     await chrome.storage.local.set({
       tabMetadata: metadata,
       gameState: gameState
     });
 
-    console.log(`[Points Engine] Update complete. Score: ${previousPoints} -> ${finalPoints} (Net change: ${netAdjustment}). ` +
-                `Active Category: ${activeTabCategory}, Productivity: ${numProductivity}, Social: ${numSocial}`);
+    console.log(`[Points Engine] Update complete. Score: ${previousPoints} -> ${finalPoints} (Net change: ${pointsAdjustment}). ` +
+                `Active Category: ${activeTabCategory}, Overheaters: ${numOverheaters}, Gremlins: ${numGremlins}, Tab Crush: ${isTabCrush}`);
 
-    // 4. Notify open popup instances
+    // 5. Broadcast updates to any listening popups
     chrome.runtime.sendMessage({
       action: "gameStateUpdated",
       gameState: gameState,
@@ -317,13 +429,87 @@ async function evaluatePointsLoop() {
         numProductivity,
         numSocial,
         numOther,
-        activeTabCategory
+        activeTabCategory,
+        numOverheaters,
+        numGremlins,
+        isTabCrush
       }
     }).catch(() => {
       // Catch error when no popup listener is active (popup closed)
     });
   } catch (err) {
     console.error("Error running evaluatePointsLoop:", err);
+  }
+}
+
+/* ==========================================================================
+   Game API Message Handlers
+   ========================================================================== */
+
+/**
+ * Handles getGameStatus requests to expose extension metrics and gamification state.
+ * @param {function} sendResponse 
+ */
+async function handleGetGameStatus(sendResponse) {
+  try {
+    const data = await chrome.storage.local.get([
+      "gameState", "tabMetadata", "overheatThresholdMs", "gremlinThresholdMs"
+    ]);
+    
+    const gameState = data.gameState || { points: 100, lastEvaluatedAt: Date.now(), isTabCrush: false };
+    const metadata = data.tabMetadata || {};
+    const overheatThreshold = data.overheatThresholdMs || 10 * 60 * 1000;
+    const gremlinThreshold = data.gremlinThresholdMs || 15 * 60 * 1000;
+    
+    const now = Date.now();
+    let numProductivity = 0;
+    let numSocial = 0;
+    let numOther = 0;
+    let numOverheaters = 0;
+    let numGremlins = 0;
+    
+    // Evaluate current states in real-time to guarantee freshness
+    for (const id in metadata) {
+      const tab = metadata[id];
+      const age = now - tab.createdAt;
+      const idleTime = now - (tab.lastTouchedAt || tab.createdAt);
+      
+      tab.isOverheating = tab.category === "Social/Resource" && age >= overheatThreshold;
+      
+      // Mark as gremlin unless it's the active tab in focused window
+      tab.isGremlin = tab.lastActivatedAt === null && idleTime >= gremlinThreshold;
+
+      if (tab.isOverheating) numOverheaters++;
+      if (tab.isGremlin) numGremlins++;
+      
+      if (tab.category === "Productivity") numProductivity++;
+      else if (tab.category === "Social/Resource") numSocial++;
+      else numOther++;
+    }
+
+    const openTabs = await chrome.tabs.query({});
+    const totalTabsCount = openTabs.length;
+    const isTabCrush = totalTabsCount > 15;
+    
+    sendResponse({
+      success: true,
+      gameState: {
+        ...gameState,
+        isTabCrush
+      },
+      metrics: {
+        totalTabs: totalTabsCount,
+        productivityTabs: numProductivity,
+        socialTabs: numSocial,
+        otherTabs: numOther,
+        overheatingTabsCount: numOverheaters,
+        gremlinTabsCount: numGremlins
+      },
+      tabMetadata: metadata
+    });
+  } catch (err) {
+    console.error("Error in handleGetGameStatus:", err);
+    sendResponse({ success: false, error: err.message });
   }
 }
 
@@ -342,7 +528,7 @@ async function initializeOpenTabsMetadata() {
     
     if (!data.gameState) {
       await chrome.storage.local.set({
-        gameState: { points: 100, lastEvaluatedAt: now }
+        gameState: { points: 100, lastEvaluatedAt: now, isTabCrush: false }
       });
     }
     
@@ -364,18 +550,24 @@ async function initializeOpenTabsMetadata() {
           title: tab.title || "New Tab",
           category: classifyUrl(tab.url),
           createdAt: now,
+          lastTouchedAt: now,
           activeDuration: 0,
-          lastActivatedAt: isCurrentlyFocused ? now : null
+          lastActivatedAt: isCurrentlyFocused ? now : null,
+          isOverheating: false,
+          isGremlin: false,
+          groupId: tab.groupId || -1
         };
       } else {
         // Sync URL/Title details if changed, restore activation state
         metadata[tab.id].url = tab.url || metadata[tab.id].url;
         metadata[tab.id].title = tab.title || metadata[tab.id].title;
         metadata[tab.id].category = classifyUrl(tab.url || metadata[tab.id].url);
+        metadata[tab.id].groupId = tab.groupId !== undefined ? tab.groupId : (metadata[tab.id].groupId || -1);
         
         if (isCurrentlyFocused) {
           if (!metadata[tab.id].lastActivatedAt) {
             metadata[tab.id].lastActivatedAt = now;
+            metadata[tab.id].lastTouchedAt = now;
           }
         } else {
           metadata[tab.id].lastActivatedAt = null;

@@ -90,56 +90,75 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   /**
-   * Queries active tabs and tab groups in current window
+   * Queries active tabs and tab groups in current window, utilizing background API
    */
-  async function loadTabsAndGroups() {
-    try {
-      // Query tabs in current window
-      allTabs = await chrome.tabs.query({ currentWindow: true });
-      
-      // Query tab groups in current window
-      allGroups = await chrome.tabGroups.query({ windowId: chrome.windows.WINDOW_ID_CURRENT });
-      
-      // Fetch storage for game state and tab metadata
-      const storage = await chrome.storage.local.get(["gameState", "tabMetadata"]);
-      tabMetadata = storage.tabMetadata || {};
-      
-      const points = storage.gameState?.points !== undefined ? storage.gameState.points : 100;
-      updatePointsBadge(points);
-      
-      // Update Chaos level and render
-      updateChaosMeter();
-      renderTabs();
-    } catch (err) {
-      console.error("Error loading tabs/groups:", err);
-    }
+  function loadTabsAndGroups() {
+    chrome.runtime.sendMessage({ action: "getGameStatus" }, async (response) => {
+      try {
+        if (!response || !response.success) {
+          // Fallback to local storage if API call fails
+          const storage = await chrome.storage.local.get(["gameState", "tabMetadata"]);
+          tabMetadata = storage.tabMetadata || {};
+          const points = storage.gameState?.points !== undefined ? storage.gameState.points : 100;
+          updatePointsBadge(points, false);
+          
+          allTabs = await chrome.tabs.query({ currentWindow: true });
+          allGroups = await chrome.tabGroups.query({ windowId: chrome.windows.WINDOW_ID_CURRENT });
+          updateChaosMeter();
+          renderTabs();
+          return;
+        }
+
+        tabMetadata = response.tabMetadata || {};
+        const gameState = response.gameState || { points: 100, isTabCrush: false };
+        updatePointsBadge(gameState.points, gameState.isTabCrush);
+        
+        allTabs = await chrome.tabs.query({ currentWindow: true });
+        allGroups = await chrome.tabGroups.query({ windowId: chrome.windows.WINDOW_ID_CURRENT });
+        
+        updateChaosMeter(gameState.isTabCrush);
+        renderTabs();
+      } catch (err) {
+        console.error("Error loading tabs/groups:", err);
+      }
+    });
   }
 
   /**
-   * Updates the visual points badge with the current game score
+   * Updates the visual points badge with the current game score and applies warning animation if crush active
    * @param {number} points 
+   * @param {boolean} isTabCrush
    */
-  function updatePointsBadge(points) {
+  function updatePointsBadge(points, isTabCrush = false) {
     const badge = document.getElementById("pointsBadge");
     if (badge) {
       badge.textContent = `${points} pts`;
+      if (isTabCrush) {
+        badge.classList.add("animate-pulse");
+        badge.style.background = "linear-gradient(135deg, #ef4444, #b91c1c)";
+        badge.style.boxShadow = "0 0 15px rgba(239, 68, 68, 0.6)";
+        badge.style.color = "#ffffff";
+        badge.title = "Tab Squeeze active! -5 pts/min penalty";
+      } else {
+        badge.style.background = "";
+        badge.style.boxShadow = "";
+        badge.style.color = "";
+        badge.title = "Productivity Score";
+      }
     }
   }
 
   /**
    * Calculates chaos metrics and updates the UI header and bar
+   * @param {boolean} isTabCrush
    */
-  function updateChaosMeter() {
+  function updateChaosMeter(isTabCrush = false) {
     const tabCount = allTabs.length;
     const groupCount = allGroups.length;
 
     tabCountEl.textContent = `${tabCount} Tab${tabCount !== 1 ? 's' : ''}`;
     groupCountEl.textContent = `${groupCount} Group${groupCount !== 1 ? 's' : ''}`;
 
-    // Chaos Level Calculation:
-    // 0-5 tabs = Calm (0 - 30% chaos)
-    // 6-12 tabs = Moderate (31 - 70% chaos)
-    // 13+ tabs = High Chaos (71 - 100% chaos)
     const threshold = 15;
     const chaosPct = Math.min(100, Math.round((tabCount / threshold) * 100));
     
@@ -148,7 +167,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
     // Apply color states & badges based on chaos percentage
     chaosBadge.className = "chaos-badge"; // Reset classes
-    if (chaosPct <= 35) {
+    if (isTabCrush) {
+      chaosBadge.classList.add("chaos");
+      chaosBadge.textContent = "CRUSH!";
+      chaosBar.style.backgroundColor = "var(--color-chaos)";
+      chaosBar.style.boxShadow = "0 0 15px #ef4444";
+    } else if (chaosPct <= 35) {
       chaosBadge.classList.add("calm");
       chaosBadge.textContent = "Calm";
       chaosBar.style.backgroundColor = "var(--color-calm)";
@@ -318,13 +342,60 @@ document.addEventListener("DOMContentLoaded", () => {
 
     actions.appendChild(btnClose);
 
-    const category = tabMetadata[tab.id]?.category || "Other";
+    const metadata = tabMetadata[tab.id] || {};
+    const category = metadata.category || "Other";
+
+    // Setup indicators container for badges (flames, gremlins, shields)
+    const indicators = document.createElement("div");
+    indicators.className = "tab-indicators";
+    indicators.style.display = "flex";
+    indicators.style.alignItems = "center";
+    indicators.style.gap = "4px";
+
+    // Group Shelter Status Indicator
+    const isGrouped = tab.groupId !== undefined && tab.groupId !== -1 && tab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE;
+    if (isGrouped) {
+      const shield = document.createElement("span");
+      shield.textContent = "🛡️";
+      shield.title = "Group Shelter active (enhanced productivity gains, halved penalties)";
+      shield.style.cursor = "help";
+      indicators.appendChild(shield);
+    }
+
+    // Overheating Alert Badge
+    if (metadata.isOverheating) {
+      const flame = document.createElement("span");
+      flame.textContent = "🔥";
+      flame.title = "Overheating! Social tab open for over 10 minutes (-3 pts/min)";
+      flame.className = "tab-badge-overheat";
+      flame.style.cursor = "help";
+      flame.style.animation = "shake 0.4s infinite alternate";
+      indicators.appendChild(flame);
+      
+      item.style.borderColor = "rgba(239, 68, 68, 0.4)";
+      item.style.boxShadow = "rgba(239, 68, 68, 0.1) 0px 0px 8px";
+    }
+
+    // Forgotten Gremlin Alert Badge
+    if (metadata.isGremlin) {
+      const gremlin = document.createElement("span");
+      gremlin.textContent = "👾";
+      gremlin.title = "Forgotten Gremlin! Untouched tab open for over 15 minutes (-2 pts/min)";
+      gremlin.className = "tab-badge-gremlin";
+      gremlin.style.cursor = "help";
+      indicators.appendChild(gremlin);
+      
+      item.style.borderColor = "rgba(168, 85, 247, 0.4)";
+      item.style.boxShadow = "rgba(168, 85, 247, 0.1) 0px 0px 8px";
+    }
+
     const tag = document.createElement("span");
     tag.className = `tab-category-tag tag-${category.toLowerCase().replace('/', '-')}`;
     tag.textContent = category;
 
     item.appendChild(img);
     item.appendChild(info);
+    item.appendChild(indicators);
     item.appendChild(tag);
     item.appendChild(actions);
 
