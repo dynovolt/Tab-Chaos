@@ -72,6 +72,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message.action === "getCurrentTabStatus") {
+    handleGetCurrentTabStatus(sender, sendResponse);
+    return true;
+  }
+
   // Fallback
   sendResponse({ status: "ignored" });
 });
@@ -232,6 +237,13 @@ chrome.tabs.onActivated.addListener(async (activeInfo) => {
     }
     
     await chrome.storage.local.set({ tabMetadata: metadata });
+
+    // Notify the newly active tab that it is touched (no longer a gremlin)
+    chrome.tabs.sendMessage(activeInfo.tabId, {
+      action: "tabStatusUpdated",
+      isOverheating: !!metadata[activeInfo.tabId]?.isOverheating,
+      isGremlin: false
+    }).catch(() => {});
   } catch (err) {
     console.error("Error in onActivated listener:", err);
   }
@@ -430,6 +442,19 @@ async function evaluatePointsLoop() {
 
     console.log(`[Points Engine] Update complete. Score: ${previousPoints} -> ${finalPoints} (Net change: ${pointsAdjustment}). ` +
                 `Active Category: ${activeTabCategory}, Overheaters: ${numOverheaters}, Gremlins: ${numGremlins}, Tab Crush: ${isTabCrush}`);
+
+    // Notify each tab's content script of its current status
+    for (const id in metadata) {
+      const tId = parseInt(id);
+      const tab = metadata[id];
+      chrome.tabs.sendMessage(tId, {
+        action: "tabStatusUpdated",
+        isOverheating: !!tab.isOverheating,
+        isGremlin: !!tab.isGremlin
+      }).catch(() => {
+        // Ignore failures for browser internal pages or loading tabs
+      });
+    }
 
     // 5. Broadcast updates to any listening popups
     chrome.runtime.sendMessage({
@@ -847,6 +872,48 @@ async function handleSnoozeHeavy(sendResponse) {
     sendResponse({ success: true, message: `Snoozed ${snoozedCount} heavy tabs to free up RAM.`, snoozedCount });
   } catch (err) {
     console.error("Error in handleSnoozeHeavy:", err);
+    sendResponse({ success: false, error: err.message });
+  }
+}
+
+/**
+ * Exposes current tab status (overheating & gremlin) for page content script queries.
+ * @param {object} sender 
+ * @param {function} sendResponse 
+ */
+async function handleGetCurrentTabStatus(sender, sendResponse) {
+  try {
+    if (!sender.tab || !sender.tab.id) {
+      sendResponse({ success: false, error: "No sender tab details available." });
+      return;
+    }
+    const tabId = sender.tab.id;
+    const data = await chrome.storage.local.get(["tabMetadata", "overheatThresholdMs", "gremlinThresholdMs"]);
+    const metadata = data.tabMetadata || {};
+    const tabData = metadata[tabId];
+    
+    if (!tabData) {
+      sendResponse({ success: true, isOverheating: false, isGremlin: false });
+      return;
+    }
+
+    const now = Date.now();
+    const overheatThreshold = data.overheatThresholdMs || 10 * 60 * 1000;
+    const gremlinThreshold = data.gremlinThresholdMs || 15 * 60 * 1000;
+    
+    const age = now - tabData.createdAt;
+    const idleTime = now - (tabData.lastTouchedAt || tabData.createdAt);
+    
+    const isOverheating = tabData.category === "Social/Resource" && age >= overheatThreshold;
+    const isGremlin = tabData.lastActivatedAt === null && idleTime >= gremlinThreshold;
+
+    sendResponse({
+      success: true,
+      isOverheating,
+      isGremlin
+    });
+  } catch (err) {
+    console.error("Error in handleGetCurrentTabStatus:", err);
     sendResponse({ success: false, error: err.message });
   }
 }
