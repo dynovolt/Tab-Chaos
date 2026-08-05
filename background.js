@@ -6,30 +6,41 @@
  */
 
 // Initialize storage state and points alarm on installation
-chrome.runtime.onInstalled.addListener(() => {
+chrome.runtime.onInstalled.addListener(async () => {
   console.log("Tab Chaos extension installed.");
   
-  // Set default configurations and initial gamestate
-  chrome.storage.local.set({
-    autoGroupEnabled: true,
-    lastChaosSort: null,
-    chaosThreshold: 10,
-    overheatThresholdMs: 10 * 60 * 1000, // 10 minutes
-    gremlinThresholdMs: 15 * 60 * 1000, // 15 minutes
-    gameState: {
+  // Set default configurations if not already set (prevents race condition / data wipe)
+  const data = await chrome.storage.local.get([
+    "overheatThresholdMs", "gremlinThresholdMs", "gameState", "tabMetadata"
+  ]);
+  
+  const updates = {};
+  if (data.overheatThresholdMs === undefined) updates.overheatThresholdMs = 10 * 60 * 1000; // 10 minutes
+  if (data.gremlinThresholdMs === undefined) updates.gremlinThresholdMs = 15 * 60 * 1000; // 15 minutes
+  if (data.gameState === undefined) {
+    updates.gameState = {
       points: 100,
       lastEvaluatedAt: Date.now(),
       isTabCrush: false
-    },
-    tabMetadata: {}
-  });
+    };
+  }
+  if (data.tabMetadata === undefined) {
+    updates.tabMetadata = {};
+  }
+
+  if (Object.keys(updates).length > 0) {
+    await chrome.storage.local.set(updates);
+  }
 
   // Setup periodic points engine alarm (runs every 1 minute)
   chrome.alarms.create("pointsEngineAlarm", { periodInMinutes: 1 });
+
+  // Reconcile open tabs immediately on install
+  await initializeOpenTabsMetadata();
 });
 
-// Run initialization on startup/activation to reconcile open tabs
-initializeOpenTabsMetadata();
+// Run initialization on browser startup to reconcile open tabs
+chrome.runtime.onStartup.addListener(initializeOpenTabsMetadata);
 
 // Listener for points evaluation alarm
 chrome.alarms.onAlarm.addListener((alarm) => {
@@ -381,7 +392,7 @@ async function evaluatePointsLoop() {
 
     for (const id in metadata) {
       const tab = metadata[id];
-      const isGrouped = tab.groupId !== undefined && tab.groupId !== -1 && tab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE;
+      const isGrouped = tab.groupId !== undefined && tab.groupId !== -1 && tab.groupId !== chrome.tabs.TAB_GROUP_ID_NONE;
       
       // A. Passive tab existence scoring
       if (tab.category === "Productivity") {
@@ -407,7 +418,7 @@ async function evaluatePointsLoop() {
     let activeAdjustment = 0;
     if (activeTabId !== null) {
       const activeTab = metadata[activeTabId];
-      const isActiveGrouped = activeTab && activeTab.groupId !== undefined && activeTab.groupId !== -1 && activeTab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE;
+      const isActiveGrouped = activeTab && activeTab.groupId !== undefined && activeTab.groupId !== -1 && activeTab.groupId !== chrome.tabs.TAB_GROUP_ID_NONE;
       
       if (activeTabCategory === "Productivity") {
         activeAdjustment = isActiveGrouped ? 3 : 2; // +3 if grouped, +2 if loose

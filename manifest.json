@@ -7,7 +7,6 @@
     "tabs",
     "tabGroups",
     "storage",
-    "activeTab",
     "alarms"
   ],
   "background": {

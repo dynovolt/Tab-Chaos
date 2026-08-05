@@ -563,7 +563,7 @@ body {
   background: rgba(0, 255, 102, 0.05);
 }
 
-.tag-social {
+.tag-social-resource {
   border-color: var(--accent-magenta);
   color: var(--accent-magenta);
   background: rgba(255, 0, 127, 0.05);

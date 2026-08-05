@@ -119,7 +119,34 @@ document.addEventListener("DOMContentLoaded", () => {
           
           allTabs = await chrome.tabs.query({ currentWindow: true });
           allGroups = await chrome.tabGroups.query({ windowId: chrome.windows.WINDOW_ID_CURRENT });
-          updateChaosMeter(false, 0, 0);
+          
+          // Compute metrics from tabMetadata
+          let numProductivity = 0;
+          let numSocial = 0;
+          let numOther = 0;
+          let numOverheaters = 0;
+          let numGremlins = 0;
+          let shelteredCount = 0;
+
+          for (const id in tabMetadata) {
+            const tab = tabMetadata[id];
+            if (tab.groupId !== undefined && tab.groupId !== -1 && tab.groupId !== chrome.tabs.TAB_GROUP_ID_NONE) {
+              shelteredCount++;
+            }
+            if (tab.isOverheating) numOverheaters++;
+            if (tab.isGremlin) numGremlins++;
+            
+            if (tab.category === "Productivity") numProductivity++;
+            else if (tab.category === "Social/Resource") numSocial++;
+            else numOther++;
+          }
+
+          if (statProductivity) statProductivity.textContent = numProductivity;
+          if (statGremlins) statGremlins.textContent = numGremlins;
+          if (statSheltered) statSheltered.textContent = shelteredCount;
+
+          const isTabCrush = allTabs.length > 15;
+          updateChaosMeter(isTabCrush, numOverheaters, numGremlins);
           renderTabs();
           return;
         }
@@ -135,7 +162,7 @@ document.addEventListener("DOMContentLoaded", () => {
         let shelteredCount = 0;
         for (const id in tabMetadata) {
           const tab = tabMetadata[id];
-          if (tab.groupId !== undefined && tab.groupId !== -1 && tab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE) {
+          if (tab.groupId !== undefined && tab.groupId !== -1 && tab.groupId !== chrome.tabs.TAB_GROUP_ID_NONE) {
             shelteredCount++;
           }
         }
@@ -386,7 +413,7 @@ document.addEventListener("DOMContentLoaded", () => {
     indicators.style.gap = "4px";
 
     // Group Shelter Status Indicator
-    const isGrouped = tab.groupId !== undefined && tab.groupId !== -1 && tab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE;
+    const isGrouped = tab.groupId !== undefined && tab.groupId !== -1 && tab.groupId !== chrome.tabs.TAB_GROUP_ID_NONE;
     if (isGrouped) {
       const shield = document.createElement("span");
       shield.textContent = "🛡️";
