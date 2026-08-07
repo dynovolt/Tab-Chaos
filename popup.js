@@ -122,8 +122,6 @@ document.addEventListener("DOMContentLoaded", () => {
           
           // Compute metrics from tabMetadata
           let numProductivity = 0;
-          let numSocial = 0;
-          let numOther = 0;
           let numOverheaters = 0;
           let numGremlins = 0;
           let shelteredCount = 0;
@@ -137,8 +135,6 @@ document.addEventListener("DOMContentLoaded", () => {
             if (tab.isGremlin) numGremlins++;
             
             if (tab.category === "Productivity") numProductivity++;
-            else if (tab.category === "Social/Resource") numSocial++;
-            else numOther++;
           }
 
           if (statProductivity) statProductivity.textContent = numProductivity;
