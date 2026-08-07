@@ -31,8 +31,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.action === "tabStatusUpdated") {
     updateOverlay(message.isOverheating, message.isGremlin);
   }
-  
-  return true; // Keep message channel open
 });
 
 /**
